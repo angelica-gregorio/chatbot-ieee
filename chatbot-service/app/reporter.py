@@ -1,7 +1,7 @@
 """Sends unanswered questions to the WordPress log (SRS FR-23 AC2).
 
-Only the redacted question text and its source (typed or spoken) are sent.
-No address, session, user agent or audio leaves the service.
+Only the redacted question text, its source (typed or spoken) and the nearest
+FAQ entry's id and score are sent; no address, session, user agent or audio.
 """
 
 from __future__ import annotations
@@ -26,10 +26,19 @@ class UnansweredReporter:
     def enabled(self) -> bool:
         return bool(self.settings.report_unanswered and self.settings.unanswered_url and self.settings.wp_shared_secret)
 
-    async def report(self, question: str, source: Literal["text", "voice"]) -> None:
+    async def report(
+        self,
+        question: str,
+        source: Literal["text", "voice"],
+        faq_id: str | None = None,
+        score: float | None = None,
+    ) -> None:
         if not self.enabled:
             return
-        payload = {"question": redact(question)[:300], "source": source}
+        payload: dict = {"question": redact(question)[:300], "source": source}
+        if faq_id:
+            payload["faq_id"] = faq_id
+            payload["score"] = score
         client = self._client or httpx.AsyncClient(timeout=self.settings.http_timeout_seconds)
         try:
             response = await client.post(

@@ -236,10 +236,13 @@ class KnowledgeBaseStore:
             return kb
 
     async def get(self) -> KnowledgeBase | None:
-        """Return the current copy; start a background refresh when it is stale."""
+        """Return the current copy; refresh it when it is stale, in the background or, on serverless hosts, first."""
         if self._kb is None:
             return await self.reload()
         stale = time.monotonic() - self._fetched_at >= self.settings.kb_ttl_seconds
         if stale and (self._refresh_task is None or self._refresh_task.done()):
             self._refresh_task = asyncio.create_task(self.reload())
+        if stale and self.settings.report_in_request:
+            # CPU is throttled once the reply is sent, so a background refresh could stall.
+            return await asyncio.shield(self._refresh_task)
         return self._kb

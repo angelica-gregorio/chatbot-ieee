@@ -9,7 +9,7 @@ This describes what the chatbot processes so the Organization's data protection 
 | Typed question | Service memory | No (request only) | Not logged by the service |
 | Voice recording | Visitor's browser, then service memory | No | Sent once as WAV, decoded in memory, discarded after transcription; never written to disk |
 | Transcript of a voice question | Service memory, shown to the visitor | No | Used only to find the answer |
-| Unanswered question text | WordPress table `wp_org_chatbot_unanswered` | Retention setting, default 90 days, purged daily | Emails, links, phone and ID numbers, "my name is ..." names and secrets are masked in the service **and** again in WordPress; stores text, times asked, times spoken, first and last date only |
+| Unanswered question text | WordPress table `wp_org_chatbot_unanswered` | Retention setting, default 90 days, purged daily | Emails, links, phone and ID numbers, "my name is ..." names and secrets are masked in the service **and** again in WordPress; stores text, times asked, times spoken, first and last date, and the id and score of the closest FAQ entry only. A question an administrator adds to an FAQ entry with "Add to FAQ" leaves the log and is kept as one of that entry's other phrasings until someone removes it |
 | IP address | Service memory for rate limiting | Up to 60 s | Hashed with a random per-process salt; uvicorn access log is disabled (`--no-access-log`) |
 | Voice consent | Visitor's `sessionStorage` | Until the tab closes | A flag only; not a cookie, not sent to any server |
 

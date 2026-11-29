@@ -16,9 +16,10 @@
 	}
 	const t = cfg.strings || {};
 	const TARGET_RATE = 16000;
-	// A serverless service may be asleep: allow for a cold start (Cloud Run holds the
-	// request while the container starts) and say so after a few seconds.
-	const COLD_START_MS = cfg.serverless ? 150000 : 0;
+	// A serverless service may be asleep. Cloud Run holds the request while the container
+	// starts, for up to the startup probe's 5 minutes (docs/deployment.md, Step 5), so wait
+	// that long and say so after a few seconds.
+	const COLD_START_MS = cfg.serverless ? 300000 : 0;
 	const TEXT_TIMEOUT_MS = 12000 + COLD_START_MS;
 	const VOICE_TIMEOUT_MS = 25000 + COLD_START_MS;
 	const STARTING_UP_AFTER_MS = 4000;
@@ -145,11 +146,9 @@
 		const timer = setTimeout( () => controller.abort(), timeoutMs );
 		// Only a service that has probably been asleep is "starting up"; an awake one can
 		// still take several seconds over a voice question.
-		const slow = pending && mayBeAsleep()
+		const slow = mayBeAsleep()
 			? setTimeout( () => {
-				if ( pending.classList.contains( 'is-pending' ) ) {
-					pending.textContent = t.startingUp;
-				}
+				pending.textContent = t.startingUp;
 			}, STARTING_UP_AFTER_MS )
 			: null;
 		try {

@@ -77,22 +77,10 @@ Sources: [Hugging Face Spaces overview](https://huggingface.co/docs/hub/en/space
 
 When you finish, the chatbot service runs on Google Cloud Run. It starts when a visitor opens the chat, sleeps (and costs nothing) when nobody is chatting, and a spend cap stops it at $10 a month. Expect 1 to 2 hours the first time. At the traffic a club or organization FAQ usually sees, the monthly bill should be about $0.10 to $0.30, almost all of it image storage.
 
-```
-Visitor's browser ──(1) page + widget──────────────▶ WordPress site
-       │                                                  ▲
-       └──(2) question / recording (HTTPS, CORS)──▶ Cloud Run: org-faq-chatbot
-                                                          │
-                     (3) FAQ entries, unanswered log ─────┘  (shared secret header)
-```
-
-1. WordPress serves the page and the chat widget. It knows the Cloud Run address but never sends the shared secret to the browser.
-2. The widget sends questions and recordings straight to Cloud Run. When the chat is opened, it wakes the service and shows "Starting up the chatbot…" while it starts.
-3. The service fetches the FAQ from WordPress and records unanswered questions there. Both use the shared secret, which lives only in `wp-config.php` and Secret Manager.
-
 | Part | Where it runs | What it does |
 | --- | --- | --- |
-| Chat widget (plugin 0.3.0) | Visitor's browser | Wakes the service when the chat opens, waits through a cold start, asks the questions |
-| Org Chatbot plugin 0.3.0 | WordPress | Serves the widget, publishes the FAQ to the service, logs unanswered questions |
+| Chat widget (plugin 0.4.0) | Visitor's browser | Wakes the service when the chat opens, waits through a cold start, asks the questions |
+| Org Chatbot plugin 0.4.0 | WordPress | Serves the widget, publishes the FAQ to the service, logs unanswered questions |
 | `org-faq-chatbot` service | Cloud Run: 2 vCPU, 3 GiB, 0 to 1 instances | Loads the FAQ, transcribes voice with E-Branchformer, matches questions, answers |
 | Spend cap and budget alert | Cloud Billing | Pauses Cloud Run at $10 a month; emails you about storage and build costs |
 
@@ -100,7 +88,7 @@ Visitor's browser ──(1) page + widget─────────────
 
 - [ ] Approval to put a card on a Google Cloud billing account (constraint C-10), even though the expected bill is cents.
 - [ ] Admin access to WordPress, plus SFTP or your host's file manager, to copy the plugin folder and edit `wp-config.php`.
-- [ ] A clone of this repository on your computer with plugin version 0.3.0 or later (the `Version:` line in `wordpress-plugin/org-chatbot/org-chatbot.php`). Step 6 copies the plugin from it.
+- [ ] A clone of this repository on your computer with plugin version 0.4.0 or later (the `Version:` line in `wordpress-plugin/org-chatbot/org-chatbot.php`). Step 6 copies the plugin from it.
 - [ ] A browser. Every Google Cloud command runs in **Cloud Shell**, a terminal in the Google Cloud console that is already signed in, so you install nothing.
 
 ### Step 1: Create the Google Cloud project
@@ -115,7 +103,7 @@ Visitor's browser ──(1) page + widget─────────────
    PROJECT_ID=org-faq-chatbot-123456   # your Project ID
    REGION=asia-east1                   # see "Pick a region" below
    SITE=https://www.your-site.org      # your WordPress address, no trailing slash
-   IMAGE=$REGION-docker.pkg.dev/$PROJECT_ID/chatbot/org-faq-chatbot:0.3.0
+   IMAGE=$REGION-docker.pkg.dev/$PROJECT_ID/chatbot/org-faq-chatbot:0.4.0
    gcloud config set project $PROJECT_ID
    ```
 6. Switch on the services (about a minute):
@@ -124,14 +112,11 @@ Visitor's browser ──(1) page + widget─────────────
    gcloud services enable run.googleapis.com artifactregistry.googleapis.com \
      cloudbuild.googleapis.com secretmanager.googleapis.com iam.googleapis.com
    ```
-7. Get the code from the `cloud-run` branch, which holds the Cloud Run changes (`main` doesn't), and check you got it. Replace `your-org` with the GitHub account or organization that owns the repository:
+7. Get the code from the `cloud-run` branch, which holds the Cloud Run changes (`main` doesn't). Replace `your-org` with the GitHub account or organization that owns the repository:
 
    ```bash
    git clone --branch cloud-run https://github.com/your-org/chatbot-ieee.git && cd chatbot-ieee
-   git branch --show-current
    ```
-
-   It should print `cloud-run`. If it prints `main`, run `git switch cloud-run`.
 
 **Pick a region** close to your visitors and your WordPress host: every question goes from the visitor to the service, and the service fetches the FAQ from WordPress. The free tier is counted at Tier 1 prices ([Cloud Run pricing](https://cloud.google.com/run/pricing)), so a Tier 1 region stretches it furthest. For example, for visitors in Southeast Asia, `asia-east1` (Taiwan) and `asia-southeast1` (Singapore) are the nearest; check the pricing page for which tier each is in today. Whatever you pick is where visitors' questions and recordings are processed, which matters for Step 8's paperwork.
 
@@ -253,21 +238,21 @@ No key file is created for this account, and none is needed.
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| `--cpu` / `--memory` | 2 / 3Gi | Measured: about 1.3 GiB after loading, about 1.4 GiB after voice questions. 3 GiB leaves headroom; Step 7 checks the real peak |
+| `--cpu` / `--memory` | 2 / 3Gi | Measured locally: about 2 GiB at the peak of a burst of voice and typed questions, which ran out of memory under a 2 GiB limit. 3 GiB leaves headroom; Step 7 checks the real peak |
 | `--cpu-boost` | on | Twice the CPU during startup (and 10 s after), so the models load faster. The boosted CPU is billed ([CPU limits](https://docs.cloud.google.com/run/docs/configuring/cpu)) |
 | `--min-instances` / `--max-instances` | 0 / 1 | Sleeps when idle, so idle time isn't billed. At most one instance ever runs, which caps the worst case |
 | `--concurrency` | 20 | Typed questions run side by side; voice transcription is one at a time by design |
 | `--startup-probe` | `/ready`, every 5 s, 60 tries | Visitors' requests wait until the FAQ, matcher and speech model are loaded (5 minutes at most; Cloud Run's limit is 10 minutes). Measured on a laptop: ready in about 31 s ([health checks](https://docs.cloud.google.com/run/docs/configuring/healthchecks)) |
 | Billing | request-based (the default) | Billed only while starting up and handling requests, not while idle. Don't add `--no-cpu-throttling`: that switches to instance-based billing |
-| `TRUST_PROXY_HEADERS` | `true` | Rate limits each visitor (20 questions a minute) by the address Cloud Run appends to `X-Forwarded-For` |
-| `REPORT_IN_REQUEST` | `true` | Unanswered questions reach WordPress before CPU is throttled |
+| `TRUST_PROXY_HEADERS` | `true` | Rate limits each visitor (20 questions a minute) by the address Cloud Run appends to `X-Forwarded-For` ([community thread](https://discuss.google.dev/t/cloud-run-which-client-ip-can-i-safely-use-for-rate-limiting/409611)) |
+| `REPORT_IN_REQUEST` | `true` | Unanswered questions reach WordPress, and a due FAQ refresh finishes, before CPU is throttled |
 | `HF_HUB_OFFLINE` | `1` | The models come from the image; startup never waits on Hugging Face |
 | `WP_SHARED_SECRET` | from Secret Manager | The secret never appears in the service settings or the image |
 | `--no-invoker-iam-check` | | Visitors' browsers must reach the service directly. This is Google's recommended way to make a service public, and it works where an organization policy forbids `allUsers` ([public access](https://docs.cloud.google.com/run/docs/authenticating/public)) |
 
 ### Step 6: Connect WordPress
 
-1. **Update the plugin by copying its folder.** With SFTP (for example FileZilla) or your host's file manager, copy the folder `wordpress-plugin/org-chatbot` from your local clone to `wp-content/plugins/` on the site, so it lands at `wp-content/plugins/org-chatbot/`. Overwrite the existing files when asked. Your settings and FAQ entries are kept, because they live in the database, not in the folder. Copy only that folder, not the rest of the repository. Then go to **Plugins** in WordPress: the plugin should show version 0.3.0. If it's new to the site, click **Activate**.
+1. **Update the plugin by copying its folder.** With SFTP (for example FileZilla) or your host's file manager, copy the folder `wordpress-plugin/org-chatbot` from your local clone to `wp-content/plugins/` on the site, so it lands at `wp-content/plugins/org-chatbot/`. Overwrite the existing files when asked. Your settings and FAQ entries are kept, because they live in the database, not in the folder. Copy only that folder, not the rest of the repository. Then go to **Plugins** in WordPress: the plugin should show version 0.4.0. If it's new to the site, click **Activate**.
 2. **Add the secret to `wp-config.php`**, above the line `/* That's all, stop editing! */`:
 
    ```php
@@ -328,7 +313,7 @@ Run the commands in Cloud Shell with the Step 1 variables and `URL` set.
 - [ ] **No visitor addresses in the logs.** Ask a question on the site, wait a minute, then run this. It should print nothing (Step 5, item 4):
 
   ```bash
-  gcloud logging read 'log_id("run.googleapis.com/requests")' --freshness=10m --limit=5
+  gcloud logging read 'log_id("run.googleapis.com/requests")' --freshness=2m --limit=5
   ```
 - [ ] **Only the right people can change the project.** In **IAM & Admin → IAM**, only the people who maintain the chatbot have roles. Keep at least two Owners.
 - [ ] **Paperwork.** Add Google Cloud and your region to `docs/privacy.md` and the third-party service register (NFR-CMP-05): visitors' questions and recordings are processed there in memory and never stored, and their IP addresses aren't kept once Step 5, item 4 is done.
@@ -353,10 +338,10 @@ Free each month, per billing account: 180,000 vCPU-seconds, 360,000 GiB-seconds 
 | Free tier | About 600 cold starts a month (20 a day). Visitors within 15 minutes of each other share one start |
 | Questions while warm | Typed questions take milliseconds of CPU and voice about 2 to 3 seconds, which is small next to cold starts |
 | Image storage | The compressed image is likely 1.5 to 2 GB, so about $0.10 to $0.20 a month above the free 0.5 GB |
-| Builds and the secret | Free: 2,500 build-minutes, 6 secret versions and 10,000 secret reads a month |
+| Builds and the secret | Free: 2,500 build-minutes, 6 secret versions and 10,000 secret reads a month ([Secret Manager pricing](https://cloud.google.com/secret-manager/pricing)) |
 | Worst case | One instance busy all month would be over $100 at list price. The $10 cap stops it long before |
 
-These are estimates from local measurements. Step 7's cost check gives the real figure.
+These are estimates from local measurements and list prices checked on 17 November 2026, which can change. Step 7's cost check gives the real figure.
 
 ### Day-to-day
 
@@ -365,7 +350,8 @@ Paste the Step 1 variable block into Cloud Shell first.
 | Task | How |
 | --- | --- |
 | Edit the FAQ | Nothing to do: the service reloads within a minute. Saving an FAQ entry also wakes a sleeping service, which counts as one cold start |
-| Release a new version | Change the tag at the end of `IMAGE` (for example `:0.3.1`), run Step 3's build, then `gcloud run deploy org-faq-chatbot --image="$IMAGE" --region=$REGION`. Other settings carry over. If the plugin changed too, copy its folder again as in Step 6, item 1 |
+| Teach it a new wording | In WordPress, **Chatbot → Unanswered questions**: under **Add to FAQ**, check the entry (the chatbot's closest match is already selected), then click **Add**. The question becomes one of that entry's "Other ways people ask this" and is answered from then on. Only Administrators see this screen |
+| Release a new version | Change the tag at the end of `IMAGE` (for example `:0.4.1`), run Step 3's build, then `gcloud run deploy org-faq-chatbot --image="$IMAGE" --region=$REGION`. Other settings carry over. If the plugin changed too, copy its folder again as in Step 6, item 1 |
 | Change a setting | `gcloud run services update org-faq-chatbot --region=$REGION --memory=4Gi` (or `--cpu=4`, `--max-instances=2`, …) |
 | Pause the chatbot | See [Pause and resume the chatbot](#pause-and-resume-the-chatbot). Nothing is deleted, and visitors see the offline message |
 | Test on your computer instead | See [Run the service on your computer instead](#run-the-service-on-your-computer-instead). Cloud Run keeps its settings |
@@ -435,11 +421,11 @@ You need Docker Desktop with at least 3 GB of memory for Docker, a clone of the 
 
    After about a minute, open http://127.0.0.1:8000/health. It should show `"status":"ok"`, `"entries"` above 0, and `"state":"ready"` under `asr`. A `403` in `last_error` means `WP_SHARED_SECRET` differs from `wp-config.php`.
 
-4. **Point WordPress at it.** Note the Cloud Run address first (Step 5's `URL`), so you can put it back. In **Chatbot → Settings**, set **Chatbot service URL** to `http://127.0.0.1:8000` (plain `http` is allowed only for local addresses), untick **The service sleeps when nobody is chatting**, and save.
+4. **Point WordPress at it.** Note the Cloud Run address first (Step 5's `URL`), so you can put it back. In **Chatbot → Settings**, set **Chatbot service URL** to `http://127.0.0.1:8000` (plain `http` is allowed only for local addresses), untick **The service sleeps when nobody is chatting**, and save. If the site sends a Content-Security-Policy (Step 6, item 4), add `http://127.0.0.1:8000` to its `connect-src` too.
 
    The notice at the top will say "Chatbot service unreachable". Ignore it: that check runs on the WordPress server, which can't see your computer. For the same reason, saving an FAQ entry doesn't reload the FAQ straight away; the service picks up changes within a minute.
 
-5. **Test it** in Chrome or Edge on the same computer: ask a typed and a spoken question on the site. If the browser asks to let the site access devices on your local network, allow it. If the chat says "not available", look in DevTools' Console for a CORS error (check `ALLOWED_ORIGINS`) or a blocked local-network request.
+5. **Test it** in Chrome or Edge on the same computer: ask a typed and a spoken question on the site. If the browser asks to let the site access devices on your local network, allow it. If the chat says "not available", look in DevTools' Console for a CORS error (check `ALLOWED_ORIGINS`), a Content-Security-Policy error (item 4) or a blocked local-network request.
 
 **To switch back to Cloud Run:**
 
@@ -475,19 +461,3 @@ Most problems show up in **Cloud Run → org-faq-chatbot → Logs**, or in the W
 | Settings page says the service is asleep | Normal when nobody has chatted recently | Reload after a minute |
 | Some visitors get "not available" during a busy moment, with `429` under **Metrics → Request count** | More than 20 requests at once on the single instance | Raise `--max-instances=2` (the spend cap still applies) |
 | Everything stopped mid-month | The spend cap triggered | See Day-to-day |
-
-### Sources
-
-Checked on 17 November 2026. Prices and defaults can change.
-
-- [Cloud Run pricing](https://cloud.google.com/run/pricing)
-- [Cloud Run CPU limits and startup CPU boost](https://docs.cloud.google.com/run/docs/configuring/cpu)
-- [Cloud Run health checks (startup probes)](https://docs.cloud.google.com/run/docs/configuring/healthchecks)
-- [Cloud Run: allowing public access](https://docs.cloud.google.com/run/docs/authenticating/public)
-- [Spend cap budgets](https://docs.cloud.google.com/billing/docs/how-to/budgets-spend-caps)
-- [Spend caps generally available (Google Cloud blog)](https://cloud.google.com/blog/topics/cost-management/google-cloud-spend-caps-now-generally-available)
-- [Cloud Build pricing](https://cloud.google.com/build/pricing)
-- [Artifact Registry pricing](https://cloud.google.com/artifact-registry/pricing)
-- [Secret Manager pricing](https://cloud.google.com/secret-manager/pricing)
-- [Secure-by-default organizations](https://cloud.google.com/resource-manager/docs/secure-by-default-organizations)
-- [Community thread: Cloud Run and X-Forwarded-For](https://discuss.google.dev/t/cloud-run-which-client-ip-can-i-safely-use-for-rate-limiting/409611)

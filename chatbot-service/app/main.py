@@ -66,7 +66,6 @@ class ChatService:
         self.limiter = RateLimiter(settings.rate_limit_per_minute)
         self._indexed_version: str | None = None
         self._index_lock = asyncio.Lock()
-        self.started = False  # set once startup work is done (see create_app's lifespan)
 
     @property
     def matcher(self) -> Matcher:
@@ -127,8 +126,8 @@ class ChatService:
 
     @property
     def ready(self) -> bool:
-        """Startup work is finished: the speech model has loaded (or failed, or is disabled)."""
-        return self.started and self.transcriber.state != "loading"
+        """The speech model has loaded, failed or is disabled (requests are served only after the rest of startup)."""
+        return self.transcriber.state != "loading"
 
 
 def create_app(settings: Settings | None = None, service: ChatService | None = None) -> FastAPI:
@@ -143,7 +142,6 @@ def create_app(settings: Settings | None = None, service: ChatService | None = N
         # work happens during startup, while serverless hosts give the container full CPU.
         await run_in_threadpool(lambda: service.matcher)
         await service.knowledge_base()  # first load and index; failures are retried later
-        service.started = True
         yield
 
     app = FastAPI(title="Organization FAQ chatbot", version=__version__, lifespan=lifespan)
@@ -160,14 +158,15 @@ def create_app(settings: Settings | None = None, service: ChatService | None = N
 
     async def finish(reply: Reply, started: float, background: BackgroundTasks, question: str, source: str) -> dict:
         if reply.type == "fallback":
+            closest = (reply.closest_faq_id, reply.score)
             if settings.report_in_request:
                 # Serverless hosts throttle CPU once the response is sent, so report first.
                 try:
-                    await service.reporter.report(question, source)
+                    await service.reporter.report(question, source, *closest)
                 except Exception as exc:  # the visitor still gets the reply
                     log.warning("Could not record unanswered question: %s", type(exc).__name__)
             else:
-                background.add_task(service.reporter.report, question, source)
+                background.add_task(service.reporter.report, question, source, *closest)
         reply.timing_ms["total"] = round((time.perf_counter() - started) * 1000, 1)
         log.info(
             "reply type=%s faq=%s source=%s total_ms=%s", reply.type, reply.faq_id, source, reply.timing_ms["total"]

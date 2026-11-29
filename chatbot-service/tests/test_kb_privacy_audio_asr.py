@@ -60,21 +60,23 @@ def test_store_keeps_last_good_copy_on_failure(tmp_path):
     assert store.last_error and "JSONDecodeError" in store.last_error
 
 
-def test_store_refreshes_after_ttl(tmp_path):
+@pytest.mark.parametrize("in_request", [False, True])
+def test_store_refreshes_after_ttl(tmp_path, in_request):
     path = tmp_path / "kb.json"
     data = json.loads(SAMPLE_KB.read_text(encoding="utf-8"))
     path.write_text(json.dumps(data), encoding="utf-8")
-    store = KnowledgeBaseStore(Settings(kb_file=str(path), kb_ttl_seconds=0))
+    first = data["version"]
+    store = KnowledgeBaseStore(Settings(kb_file=str(path), kb_ttl_seconds=0, report_in_request=in_request))
 
     async def scenario():
         await store.get()
         data["version"] = "sample-2"
         path.write_text(json.dumps(data), encoding="utf-8")
-        await store.get()  # stale -> schedules a background refresh
+        served = await store.get()  # stale: refreshed in the background, or first on serverless hosts
         await asyncio.sleep(0.05)
-        return store.current.version
+        return served.version, store.current.version
 
-    assert asyncio.run(scenario()) == "sample-2"
+    assert asyncio.run(scenario()) == ("sample-2" if in_request else first, "sample-2")
 
 
 # --- privacy ----------------------------------------------------------------

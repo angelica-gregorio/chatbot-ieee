@@ -3,6 +3,8 @@ from __future__ import annotations
 import numpy as np
 from fastapi import BackgroundTasks
 
+from app.matcher import Scored
+
 from .conftest import SECRET, speech_like, wav_bytes
 
 
@@ -36,6 +38,17 @@ def test_unmatched_question_gets_fallback_and_is_logged_redacted(client, wordpre
     assert logged["source"] == "text"
     assert "Juan" not in logged["question"] and "juan@mail.com" not in logged["question"]
     assert "[name]" in logged["question"] and "[email]" in logged["question"]
+    assert "faq_id" not in logged  # nothing in the FAQ is near this question
+
+
+def test_near_miss_is_logged_with_the_closest_faq(client, service, wordpress, monkeypatch):
+    kb = service.kb_store.current
+    monkeypatch.setattr(service.matcher, "rank", lambda query, k=5: [Scored(kb.entry("102"), 0.12)])
+    body = client.post("/v1/chat", json={"message": "how to become a member"}).json()
+    assert body["type"] == "fallback"
+    assert "closest_faq_id" not in body
+    logged = wordpress.unanswered[-1]
+    assert (logged["faq_id"], logged["score"]) == ("102", 0.12)
 
 
 def test_event_fallback_links_to_events_page(client):
@@ -176,7 +189,7 @@ def test_unanswered_report_in_request_is_sent_before_the_reply(client, settings,
 
 def test_failed_in_request_report_still_returns_the_reply(client, service, settings):
     class BrokenReporter:
-        async def report(self, question, source):
+        async def report(self, question, source, faq_id=None, score=None):
             raise RuntimeError("unexpected")
 
     object.__setattr__(settings, "report_in_request", True)

@@ -89,7 +89,7 @@ class Settings:
     trust_proxy_headers: bool = False
     allow_private_network: bool = False
     report_unanswered: bool = True
-    # Send the unanswered-question report before replying instead of after (serverless hosts).
+    # Serverless hosts: send the unanswered-question report and finish a due FAQ refresh before replying.
     report_in_request: bool = False
 
     @property

@@ -19,6 +19,7 @@ class Org_Chatbot_Faq {
 
 	const META_ENABLED       = '_org_chatbot_enabled';
 	const META_ALT_QUESTIONS = '_org_chatbot_alt_questions';
+	const META_LEARNED       = '_org_chatbot_learned_question';
 	const META_LINKS         = '_org_chatbot_links';
 	const TERM_CONCERN       = 'org_chatbot_concern';
 	const NONCE              = 'org_chatbot_faq_meta';
@@ -112,7 +113,8 @@ class Org_Chatbot_Faq {
 	public static function render_meta_box( $post ) {
 		wp_nonce_field( self::NONCE, self::NONCE );
 		$enabled = get_post_meta( $post->ID, self::META_ENABLED, true );
-		$alts    = (string) get_post_meta( $post->ID, self::META_ALT_QUESTIONS, true );
+		$learned = array_filter( has_meta( $post->ID ), fn( $meta ) => self::META_LEARNED === $meta['meta_key'] );
+		$alts    = implode( "\n", self::alt_questions( $post->ID, wp_list_pluck( $learned, 'meta_value' ) ) );
 		$links   = (string) get_post_meta( $post->ID, self::META_LINKS, true );
 		?>
 		<p>
@@ -124,6 +126,9 @@ class Org_Chatbot_Faq {
 		<p>
 			<label for="org-chatbot-alt"><strong><?php esc_html_e( 'Other ways people ask this', 'org-chatbot' ); ?></strong></label><br />
 			<textarea id="org-chatbot-alt" name="org_chatbot_alt_questions" rows="4" class="large-text" placeholder="<?php esc_attr_e( 'One question per line, e.g. How can I join?', 'org-chatbot' ); ?>"><?php echo esc_textarea( $alts ); ?></textarea>
+			<?php foreach ( $learned as $meta ) : ?>
+				<input type="hidden" name="org_chatbot_learned_shown[]" value="<?php echo (int) $meta['meta_id']; ?>" />
+			<?php endforeach; ?>
 			<span class="description"><?php esc_html_e( 'Each extra phrasing helps the chatbot recognise reworded and spoken questions. The title is the main question; the content is the answer.', 'org-chatbot' ); ?></span>
 		</p>
 		<p>
@@ -149,11 +154,91 @@ class Org_Chatbot_Faq {
 			return;
 		}
 		update_post_meta( $post_id, self::META_ENABLED, isset( $_POST['org_chatbot_enabled'] ) ? '1' : '0' );
-		$alts = isset( $_POST['org_chatbot_alt_questions'] ) ? sanitize_textarea_field( wp_unslash( $_POST['org_chatbot_alt_questions'] ) ) : '';
-		update_post_meta( $post_id, self::META_ALT_QUESTIONS, $alts );
+		$alts  = isset( $_POST['org_chatbot_alt_questions'] ) ? sanitize_textarea_field( wp_unslash( $_POST['org_chatbot_alt_questions'] ) ) : '';
+		$saved = false !== update_post_meta( $post_id, self::META_ALT_QUESTIONS, wp_slash( $alts ) )
+			|| get_post_meta( $post_id, self::META_ALT_QUESTIONS, true ) === $alts;
+		// Approved wordings this box showed are now in its saved text; ones approved after it was opened stay.
+		$shown = $saved && isset( $_POST['org_chatbot_learned_shown'] ) ? array_map( 'absint', (array) wp_unslash( $_POST['org_chatbot_learned_shown'] ) ) : array();
+		foreach ( $shown as $meta_id ) {
+			$meta = get_metadata_by_mid( 'post', $meta_id );
+			if ( $meta && (int) $meta->post_id === (int) $post_id && self::META_LEARNED === $meta->meta_key ) {
+				delete_metadata_by_mid( 'post', $meta_id );
+			}
+		}
 		$links = isset( $_POST['org_chatbot_links'] ) ? sanitize_textarea_field( wp_unslash( $_POST['org_chatbot_links'] ) ) : '';
 		update_post_meta( $post_id, self::META_LINKS, Org_Chatbot_Settings::format_links( Org_Chatbot_Settings::parse_links( $links ) ) );
 		Org_Chatbot_Knowledge_Base::mark_dirty();
+	}
+
+	/**
+	 * Whether an id is an FAQ entry the chatbot answers from.
+	 *
+	 * @param int $post_id Post id.
+	 * @return bool
+	 */
+	public static function is_faq( $post_id ) {
+		return isset( self::choices()[ (int) $post_id ] );
+	}
+
+	/**
+	 * FAQ entries the chatbot answers from (the ones the service loads), for a picker, by title.
+	 *
+	 * @return array<int, string> Post id => question.
+	 */
+	public static function choices() {
+		$choices = array_column( Org_Chatbot_Knowledge_Base::payload()['entries'], 'question', 'id' );
+		asort( $choices, SORT_NATURAL | SORT_FLAG_CASE );
+		return $choices;
+	}
+
+	/**
+	 * Title as plain text, the way the chatbot sees it (no curly-quote entities or tags).
+	 *
+	 * @param int|WP_Post $post FAQ entry.
+	 * @return string
+	 */
+	public static function plain_title( $post ) {
+		return wp_strip_all_tags( html_entity_decode( get_the_title( $post ), ENT_QUOTES, 'UTF-8' ) );
+	}
+
+	/**
+	 * Other ways people ask an entry: the box's lines plus wordings approved from the log, once each.
+	 *
+	 * @param int           $post_id FAQ entry.
+	 * @param string[]|null $learned Approved wordings, if already loaded.
+	 * @return string[]
+	 */
+	public static function alt_questions( $post_id, $learned = null ) {
+		$lines  = preg_split( '/\r\n|\r|\n/', (string) get_post_meta( $post_id, self::META_ALT_QUESTIONS, true ) );
+		$unique = array();
+		foreach ( array_merge( $lines, $learned ?? get_post_meta( $post_id, self::META_LEARNED, false ) ) as $line ) {
+			$line = trim( (string) $line );
+			if ( '' !== $line ) {
+				$unique[ Org_Chatbot_Log::hash( $line ) ] ??= $line;
+			}
+		}
+		return array_values( $unique );
+	}
+
+	/**
+	 * Add a question to an entry's "Other ways people ask this" (the log's "Add to FAQ").
+	 * Each approval is its own meta row, so approvals never overwrite each other or an open editor.
+	 *
+	 * @param int    $post_id  FAQ entry.
+	 * @param string $question Question to add, already redacted.
+	 * @return string "added", "exists" if the entry already has this wording, or "failed" if it could not be saved.
+	 */
+	public static function add_alt_question( $post_id, $question ) {
+		$question = sanitize_text_field( $question );
+		$known    = array_map( array( 'Org_Chatbot_Log', 'hash' ), array_merge( self::alt_questions( $post_id ), array( self::plain_title( $post_id ) ) ) );
+		if ( in_array( Org_Chatbot_Log::hash( $question ), $known, true ) ) {
+			return 'exists';
+		}
+		if ( ! add_post_meta( $post_id, self::META_LEARNED, wp_slash( $question ) ) ) {
+			return 'failed';
+		}
+		Org_Chatbot_Knowledge_Base::mark_dirty(); // The service reloads at the end of this request.
+		return 'added';
 	}
 
 	/**

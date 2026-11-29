@@ -23,7 +23,7 @@ from typing import Protocol
 
 from .config import DEFAULT_THRESHOLDS, Settings
 from .kb import FaqEntry, KnowledgeBase
-from .text import char_ngrams, content_tokens
+from .text import char_ngrams, content_tokens, normalize
 
 log = logging.getLogger(__name__)
 
@@ -77,6 +77,8 @@ class LexicalMatcher:
     phrasing - means a question about something the FAQ never mentions
     ("transfer my membership to my sibling") scores low even when it shares a
     topic word. Words the FAQ never uses get the highest weight.
+    A phrasing made only of stopwords ("who are you") has no words to score,
+    so it matches only a question that repeats it exactly.
     """
 
     name = "lexical"
@@ -86,6 +88,7 @@ class LexicalMatcher:
         self.coverage_power = coverage_power
         self._entries: list[FaqEntry] = []
         self._docs: list[tuple[int, dict[str, float], float, set[str]]] = []
+        self._wordless: dict[str, int] = {}
         self._idf: dict[str, float] = {}
         self._max_idf = 1.0
 
@@ -112,10 +115,14 @@ class LexicalMatcher:
 
     def index(self, kb: KnowledgeBase) -> None:
         self._entries = list(kb.entries)
+        self._wordless = {}
         raw_docs = []
         for idx, entry in enumerate(self._entries):
             for variant in entry.variants:
-                raw_docs.append((idx, self._features(variant), set(content_tokens(variant))))
+                tokens = set(content_tokens(variant))
+                raw_docs.append((idx, self._features(variant), tokens))
+                if not tokens and (text := normalize(variant)):
+                    self._wordless.setdefault(text, idx)
         n_docs = len(raw_docs)
         df: Counter = Counter()
         for _, feats, _ in raw_docs:
@@ -129,9 +136,12 @@ class LexicalMatcher:
                 self._docs.append((idx, vec, norm, tokens))
 
     def rank(self, query: str, k: int = 5) -> list[Scored]:
-        qvec, qnorm = self._vector(self._features(query))
         qtokens = set(content_tokens(query))
-        if qnorm == 0 or not qtokens or not self._docs:
+        if not qtokens:
+            idx = self._wordless.get(normalize(query))
+            return [] if idx is None else [Scored(self._entries[idx], 1.0)]
+        qvec, qnorm = self._vector(self._features(query))
+        if qnorm == 0 or not self._docs:
             return []
         pairs = []
         for idx, dvec, dnorm, dtokens in self._docs:

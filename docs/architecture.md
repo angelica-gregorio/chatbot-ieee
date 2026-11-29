@@ -24,7 +24,7 @@ sequenceDiagram
         S-->>V: stored answer (HTML + links)
     else no match
         S-->>V: fallback text + concern email + links
-        S-)W: POST /unanswered {redacted question}
+        S-)W: POST /unanswered {redacted question, closest FAQ id}
     end
 ```
 
@@ -66,7 +66,7 @@ That is how an edited answer goes live with no redeployment (FR-23 AC1). Both di
 | `app/asr.py` | E-Branchformer speech recognition via ESPnet `Speech2Text`; refuses to enable voice if the encoder is not `EBranchformerEncoder` |
 | `app/audio.py` | WAV validation, resampling, silence detection |
 | `app/privacy.py` | Redaction of emails, phone and ID numbers, self-introduced names and secrets |
-| `app/reporter.py` | Sends redacted unanswered questions to WordPress |
+| `app/reporter.py` | Sends redacted unanswered questions to WordPress, with the closest FAQ entry for "Add to FAQ" |
 | `app/ratelimit.py` | Per-client limit, keys hashed with a per-process salt, memory only |
 | `app/main.py` | FastAPI routes, CORS, timing |
 

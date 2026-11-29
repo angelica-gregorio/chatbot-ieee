@@ -51,9 +51,14 @@ class Reply:
     suggestions: list[Link] = field(default_factory=list)
     transcript: str | None = None
     timing_ms: dict[str, float] = field(default_factory=dict)
+    # Fallback only: the nearest FAQ entry, sent with the unanswered-question
+    # report so an administrator can approve the wording. Never sent to visitors.
+    closest_faq_id: str | None = None
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        body = asdict(self)
+        body.pop("closest_faq_id")
+        return body
 
 
 def smalltalk(message: str, kb: KnowledgeBase) -> Reply | None:
@@ -156,4 +161,5 @@ def decide(
         links=links,
         email=email_link(concern) if concern else None,
         suggestions=suggestions,
+        closest_faq_id=best.entry.id if best and best.score >= near else None,
     )

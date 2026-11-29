@@ -121,18 +121,6 @@ class Org_Chatbot_Knowledge_Base {
 	}
 
 	/**
-	 * Lines of a textarea meta field.
-	 *
-	 * @param int    $post_id Post id.
-	 * @param string $key     Meta key.
-	 * @return string[]
-	 */
-	private static function meta_lines( $post_id, $key ) {
-		$lines = preg_split( '/\r\n|\r|\n/', (string) get_post_meta( $post_id, $key, true ) );
-		return array_values( array_filter( array_map( 'trim', $lines ) ) );
-	}
-
-	/**
 	 * The full knowledge base payload.
 	 *
 	 * @return array
@@ -164,6 +152,11 @@ class Org_Chatbot_Knowledge_Base {
 			if ( '0' === get_post_meta( $post->ID, Org_Chatbot_Faq::META_ENABLED, true ) ) {
 				continue; // Disabled for the chatbot (FR-23).
 			}
+			$question = Org_Chatbot_Faq::plain_title( $post );
+			$html     = self::answer_html( $post );
+			if ( '' === $question || '' === $html ) {
+				continue; // Nothing to answer with; the service would skip it.
+			}
 			$category = '';
 			$concern  = '';
 			$terms    = get_the_terms( $post, $taxonomy );
@@ -171,11 +164,10 @@ class Org_Chatbot_Knowledge_Base {
 				$category = $terms[0]->name;
 				$concern  = (string) get_term_meta( $terms[0]->term_id, Org_Chatbot_Faq::TERM_CONCERN, true );
 			}
-			$html      = self::answer_html( $post );
 			$entries[] = array(
 				'id'            => (string) $post->ID,
-				'question'      => wp_strip_all_tags( html_entity_decode( get_the_title( $post ), ENT_QUOTES, 'UTF-8' ) ),
-				'alt_questions' => self::meta_lines( $post->ID, Org_Chatbot_Faq::META_ALT_QUESTIONS ),
+				'question'      => $question,
+				'alt_questions' => Org_Chatbot_Faq::alt_questions( $post->ID ),
 				'answer_html'   => $html,
 				'answer_text'   => trim( html_entity_decode( wp_strip_all_tags( $html ), ENT_QUOTES, 'UTF-8' ) ),
 				'category'      => $category,
