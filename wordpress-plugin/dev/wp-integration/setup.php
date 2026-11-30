@@ -5,6 +5,8 @@ require_once ABSPATH . 'wp-admin/includes/plugin.php';
 wp_set_current_user( 1 );
 
 update_option( 'permalink_structure', '/%postname%/' );
+// A non-administrator, to check the log screen and "Add to FAQ" stay administrator-only.
+wp_insert_user( array( 'user_login' => 'editor', 'user_pass' => 'local-test-pass-456', 'user_email' => 'editor@example.org', 'role' => 'editor' ) );
 
 // Settings go through the plugin's own sanitizer, exactly like the settings form.
 $kb  = json_decode( file_get_contents( getenv( 'REPO_ROOT' ) . '/chatbot-service/eval/data/sample_kb.json' ), true );

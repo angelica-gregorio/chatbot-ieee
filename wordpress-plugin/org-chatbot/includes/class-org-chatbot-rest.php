@@ -3,7 +3,8 @@
  * REST endpoints used by the chatbot service (IF-11).
  *
  * GET  /wp-json/org-chatbot/v1/kb          the knowledge base
- * POST /wp-json/org-chatbot/v1/unanswered  record a question the bot could not answer
+ * POST /wp-json/org-chatbot/v1/unanswered  record a question the bot could not answer,
+ *                                          with the closest FAQ entry if one was near
  *
  * Both require the X-Org-Chatbot-Key header to match the shared secret. Browsers
  * never call these; only the service does.
@@ -96,7 +97,15 @@ class Org_Chatbot_Rest {
 	 * @return WP_REST_Response
 	 */
 	public static function post_unanswered( $request ) {
-		$saved = Org_Chatbot_Log::record( (string) $request['question'], (string) $request['source'] );
+		// The closest FAQ is optional and only a hint: a bad value is dropped, never a reason to lose the question.
+		$faq_id = $request->get_param( 'faq_id' );
+		$score  = $request->get_param( 'score' );
+		$saved  = Org_Chatbot_Log::record(
+			(string) $request['question'],
+			(string) $request['source'],
+			( is_int( $faq_id ) || ( is_string( $faq_id ) && ctype_digit( $faq_id ) ) ) ? (int) $faq_id : 0,
+			is_numeric( $score ) ? (float) $score : 0.0
+		);
 		return new WP_REST_Response( array( 'ok' => $saved ), $saved ? 201 : 200 );
 	}
 }

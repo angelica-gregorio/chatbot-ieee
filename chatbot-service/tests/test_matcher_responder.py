@@ -7,7 +7,7 @@ import pytest
 
 from app.config import DEFAULT_THRESHOLDS, Settings
 from app.kb import parse_kb
-from app.matcher import EmbeddingMatcher, LexicalMatcher, build_matcher, coverage, effective_threshold
+from app.matcher import EmbeddingMatcher, LexicalMatcher, Scored, build_matcher, coverage, effective_threshold
 from app.responder import decide, smalltalk
 
 from .conftest import SAMPLE_KB
@@ -63,6 +63,15 @@ def test_lexical_empty_query(lexical):
     assert lexical.rank("the and of") == []
 
 
+def test_lexical_stopword_only_phrasing_needs_an_exact_repeat():
+    entry = {"id": "1", "question": "How do I join?", "alt_questions": ["Who are you?", "?"], "answer_text": "Join."}
+    matcher = LexicalMatcher()
+    matcher.index(parse_kb({"entries": [entry]}))
+    assert [(r.entry.id, r.score) for r in matcher.rank("who are YOU")] == [("1", 1.0)]
+    assert matcher.rank("who are they") == []
+    assert matcher.rank("!") == []
+
+
 class HashingModel:
     """Deterministic bag-of-words embeddings standing in for sentence-transformers."""
 
@@ -113,6 +122,7 @@ def test_answer_is_stored_text(kb, lexical):
     entry = kb.entry("101")
     assert reply.type == "answer"
     assert reply.text == entry.answer_text and reply.html == entry.answer_html
+    assert reply.closest_faq_id is None
 
 
 def test_fallback_routes_by_keyword(kb, lexical):
@@ -130,6 +140,20 @@ def test_fallback_defaults_to_general(kb):
     assert reply.type == "fallback"
     assert reply.email.address == "info@example.org"
     assert reply.suggestions == []
+    assert reply.closest_faq_id is None
+
+
+def test_near_miss_fallback_names_the_closest_faq_for_review(kb):
+    member, volunteer = kb.entry("101"), kb.entry("102")
+    ranked = [Scored(volunteer, 0.45), Scored(member, 0.2)]
+    reply = decide("how to become a member", kb, ranked, threshold=0.6)
+    assert reply.type == "fallback" and reply.closest_faq_id == "102"
+
+
+def test_far_fallback_names_no_closest_faq(kb):
+    ranked = [Scored(kb.entry("102"), 0.2)]  # below 0.6 * suggest_ratio
+    reply = decide("what is the weather tomorrow", kb, ranked, threshold=0.6)
+    assert reply.type == "fallback" and reply.closest_faq_id is None
 
 
 def test_margin_forces_fallback_when_top_two_are_close(kb, lexical):

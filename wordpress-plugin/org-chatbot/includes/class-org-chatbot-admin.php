@@ -14,6 +14,7 @@ class Org_Chatbot_Admin {
 
 	const CAPABILITY = 'manage_options';
 	const SLUG       = 'org-chatbot';
+	const NOTICE     = 'org_chatbot_notice_';
 
 	/**
 	 * Hook menus and actions.
@@ -45,8 +46,20 @@ class Org_Chatbot_Admin {
 		$health = get_transient( 'org_chatbot_health' );
 		if ( false === $health ) {
 			$response = wp_remote_get( $url . '/health', array( 'timeout' => 4 ) );
-			$health   = is_wp_error( $response ) ? array( 'error' => $response->get_error_message() ) : json_decode( wp_remote_retrieve_body( $response ), true );
-			set_transient( 'org_chatbot_health', is_array( $health ) ? $health : array( 'error' => 'invalid response' ), MINUTE_IN_SECONDS );
+			if ( is_wp_error( $response ) ) {
+				$message = $response->get_error_message();
+				$health  = array(
+					'error'     => $message,
+					// cURL error 28: no answer in time, which is what a sleeping serverless service does.
+					'timed_out' => false !== stripos( $message, 'timed out' ) || false !== strpos( $message, 'cURL error 28' ),
+				);
+			} else {
+				$health = json_decode( wp_remote_retrieve_body( $response ), true );
+				if ( ! is_array( $health ) ) {
+					$health = array( 'error' => sprintf( 'invalid response (HTTP %d)', (int) wp_remote_retrieve_response_code( $response ) ) );
+				}
+			}
+			set_transient( 'org_chatbot_health', $health, MINUTE_IN_SECONDS );
 		}
 		return is_array( $health ) ? $health : null;
 	}
@@ -67,10 +80,13 @@ class Org_Chatbot_Admin {
 			<h1><?php esc_html_e( 'Chatbot settings', 'org-chatbot' ); ?></h1>
 			<?php settings_errors( $name ); ?>
 
+			<?php $asleep = null !== $health && ! empty( $health['timed_out'] ) && ! empty( $s['serverless'] ); ?>
 			<?php if ( null !== $health ) : ?>
-				<div class="notice <?php echo empty( $health['error'] ) ? 'notice-info' : 'notice-error'; ?> inline">
+				<div class="notice <?php echo ( empty( $health['error'] ) || $asleep ) ? 'notice-info' : 'notice-error'; ?> inline">
 					<p>
-						<?php if ( ! empty( $health['error'] ) ) : ?>
+						<?php if ( $asleep ) : ?>
+							<?php esc_html_e( 'The chatbot service did not answer within a few seconds. A serverless service that was asleep is now starting up, because this check woke it: reload this page in a minute. If this notice stays, check the host\'s logs.', 'org-chatbot' ); ?>
+						<?php elseif ( ! empty( $health['error'] ) ) : ?>
 							<?php
 							/* translators: %s: error message. */
 							echo esc_html( sprintf( __( 'Chatbot service unreachable: %s', 'org-chatbot' ), $health['error'] ) );
@@ -118,7 +134,9 @@ class Org_Chatbot_Admin {
 						<th scope="row"><?php esc_html_e( 'Widget', 'org-chatbot' ); ?></th>
 						<td>
 							<label><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[widget_enabled]" value="1" <?php checked( $s['widget_enabled'] ); ?> /> <?php esc_html_e( 'Show the chatbot on public pages', 'org-chatbot' ); ?></label><br />
-							<label><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[voice_enabled]" value="1" <?php checked( $s['voice_enabled'] ); ?> /> <?php esc_html_e( 'Allow spoken questions (microphone button)', 'org-chatbot' ); ?></label>
+							<label><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[voice_enabled]" value="1" <?php checked( $s['voice_enabled'] ); ?> /> <?php esc_html_e( 'Allow spoken questions (microphone button)', 'org-chatbot' ); ?></label><br />
+							<label><input type="checkbox" name="<?php echo esc_attr( $name ); ?>[serverless]" value="1" <?php checked( $s['serverless'] ); ?> /> <?php esc_html_e( 'The service sleeps when nobody is chatting (serverless host such as Google Cloud Run)', 'org-chatbot' ); ?></label>
+							<p class="description"><?php esc_html_e( 'The chat then wakes the service when a visitor opens it and shows "Starting up the chatbot…" while it starts, instead of "not available".', 'org-chatbot' ); ?></p>
 						</td>
 					</tr>
 					<tr>
@@ -233,7 +251,9 @@ class Org_Chatbot_Admin {
 		?>
 		<div class="wrap">
 			<h1><?php esc_html_e( 'Unanswered questions', 'org-chatbot' ); ?></h1>
+			<?php self::render_log_notice(); ?>
 			<p><?php esc_html_e( 'Questions the chatbot could not match to an FAQ entry. Names, emails, phone and ID numbers are masked before saving, and no visitor details are recorded. Turn frequent questions into FAQ entries, or add them as "other ways people ask" to an existing entry.', 'org-chatbot' ); ?></p>
+			<p><?php esc_html_e( 'If a question means the same as an existing entry, pick that entry under "Add to FAQ" and click Add. The chatbot\'s closest match is already selected; check it before adding. The question becomes one of that entry\'s "Other ways people ask this" and leaves the log.', 'org-chatbot' ); ?></p>
 			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 				<input type="hidden" name="action" value="org_chatbot_log" />
 				<?php wp_nonce_field( 'org_chatbot_log', 'org_chatbot_log_nonce' ); ?>
@@ -254,14 +274,108 @@ class Org_Chatbot_Admin {
 		check_admin_referer( 'org_chatbot_log', 'org_chatbot_log_nonce' );
 		$do   = isset( $_POST['org_chatbot_do'] ) ? sanitize_key( wp_unslash( $_POST['org_chatbot_do'] ) ) : '';
 		$bulk = isset( $_POST['org_chatbot_bulk'] ) ? sanitize_key( wp_unslash( $_POST['org_chatbot_bulk'] ) ) : '';
-		if ( isset( $_POST['org_chatbot_delete'] ) ) {
-			Org_Chatbot_Log::delete( array( absint( wp_unslash( $_POST['org_chatbot_delete'] ) ) ) );
+		$args = array();
+		if ( isset( $_POST['org_chatbot_approve'] ) ) {
+			$hash   = sanitize_key( wp_unslash( $_POST['org_chatbot_approve'] ) );
+			$picked = isset( $_POST['org_chatbot_faq'] ) ? array_map( 'absint', (array) wp_unslash( $_POST['org_chatbot_faq'] ) ) : array();
+			$token  = wp_generate_uuid4();
+			set_transient( self::NOTICE . get_current_user_id() . '_' . $token, self::add_to_faq( $hash, $picked[ $hash ] ?? 0 ), MINUTE_IN_SECONDS );
+			$args['org_chatbot_notice'] = $token;
+		} elseif ( isset( $_POST['org_chatbot_delete'] ) ) {
+			Org_Chatbot_Log::delete( array( sanitize_key( wp_unslash( $_POST['org_chatbot_delete'] ) ) ) );
 		} elseif ( 'clear' === $do ) {
 			Org_Chatbot_Log::clear();
-		} elseif ( 'bulk' === $do && 'delete' === $bulk && isset( $_POST['ids'] ) ) {
-			Org_Chatbot_Log::delete( array_map( 'absint', (array) wp_unslash( $_POST['ids'] ) ) );
+		} elseif ( 'bulk' === $do && 'delete' === $bulk && isset( $_POST['questions'] ) ) {
+			Org_Chatbot_Log::delete( array_map( 'sanitize_key', (array) wp_unslash( $_POST['questions'] ) ) );
 		}
-		wp_safe_redirect( admin_url( 'admin.php?page=' . self::SLUG ) );
+		wp_safe_redirect( add_query_arg( $args, admin_url( 'admin.php?page=' . self::SLUG ) ) );
 		exit;
+	}
+
+	/**
+	 * Move a logged question into an FAQ entry's other phrasings.
+	 *
+	 * @param string $hash   Hash of the logged question.
+	 * @param int    $faq_id FAQ entry the administrator picked.
+	 * @return array The result and, once the entry has the wording, its id.
+	 */
+	private static function add_to_faq( $hash, $faq_id ) {
+		global $wpdb;
+		$question = Org_Chatbot_Log::get( $hash );
+		if ( null === $question ) {
+			return array( 'result' => 'gone' );
+		}
+		if ( ! $faq_id ) {
+			return array( 'result' => 'pick' );
+		}
+		if ( ! Org_Chatbot_Faq::is_faq( $faq_id ) ) {
+			return array( 'result' => 'unavailable' );
+		}
+		if ( ! current_user_can( 'edit_post', $faq_id ) ) {
+			wp_die( esc_html__( 'You are not allowed to do that.', 'org-chatbot' ) );
+		}
+		// One transaction: the question leaves the log only if the entry gets it, and of two
+		// administrators adding it at once, only the first takes it.
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- transaction around the move.
+		$wpdb->query( 'START TRANSACTION' );
+		$result = Org_Chatbot_Log::delete( array( $hash ) ) ? Org_Chatbot_Faq::add_alt_question( $faq_id, $question ) : 'gone';
+		if ( 'added' !== $result && 'exists' !== $result ) {
+			$wpdb->query( 'ROLLBACK' );
+			return array( 'result' => $result );
+		}
+		$wpdb->query( 'COMMIT' );
+		// phpcs:enable
+		return array(
+			'result' => $result,
+			'faq_id' => $faq_id,
+		);
+	}
+
+	/**
+	 * Result of "Add to FAQ", shown above the log after the redirect.
+	 */
+	private static function render_log_notice() {
+		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- names a message this user's own checked action stored.
+		$token  = isset( $_GET['org_chatbot_notice'] ) ? sanitize_key( wp_unslash( $_GET['org_chatbot_notice'] ) ) : '';
+		$key    = self::NOTICE . get_current_user_id() . '_' . $token;
+		$notice = '' !== $token ? get_transient( $key ) : false;
+		if ( ! is_array( $notice ) ) {
+			return;
+		}
+		delete_transient( $key );
+		$faq_id = (int) ( $notice['faq_id'] ?? 0 );
+		$title  = $faq_id ? get_the_title( $faq_id ) : '';
+		$link   = $faq_id ? get_edit_post_link( $faq_id ) : '';
+		$type   = 'success';
+		switch ( $notice['result'] ) {
+			case 'added':
+				/* translators: %s: FAQ entry title */
+				$message = sprintf( __( 'Added to "%s". The chatbot answers this wording from now on.', 'org-chatbot' ), $title );
+				break;
+			case 'exists':
+				/* translators: %s: FAQ entry title */
+				$message = sprintf( __( '"%s" already has this wording, so the question was removed from the log.', 'org-chatbot' ), $title );
+				break;
+			case 'failed':
+				$type    = 'error';
+				$message = __( 'The wording could not be saved to that FAQ entry. The question is still in the log; try again.', 'org-chatbot' );
+				break;
+			case 'unavailable':
+				$type    = 'warning';
+				$message = __( 'That FAQ entry is no longer published, or the chatbot may no longer use it. Choose another entry.', 'org-chatbot' );
+				break;
+			case 'pick':
+				$type    = 'warning';
+				$message = __( 'Choose an FAQ entry first, then click Add.', 'org-chatbot' );
+				break;
+			default:
+				$type    = 'warning';
+				$message = __( 'That question is no longer in the log.', 'org-chatbot' );
+		}
+		printf( '<div class="notice notice-%1$s is-dismissible org-chatbot-notice"><p>%2$s', esc_attr( $type ), esc_html( $message ) );
+		if ( $link ) {
+			printf( ' <a href="%1$s">%2$s</a>', esc_url( $link ), esc_html__( 'Edit the FAQ entry', 'org-chatbot' ) );
+		}
+		echo '</p></div>';
 	}
 }

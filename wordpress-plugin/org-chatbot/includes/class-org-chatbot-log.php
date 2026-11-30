@@ -3,7 +3,8 @@
  * Log of questions the chatbot could not answer (FR-23 AC2).
  *
  * Stores only the redacted question text, how often it was asked (typed and
- * spoken), and when it was first and last asked. No IP address, name, email,
+ * spoken), when it was first and last asked, and the FAQ entry the chatbot
+ * found closest (for the "Add to FAQ" approval). No IP address, name, email,
  * session or audio is stored. Entries older than the retention period are
  * deleted daily.
  *
@@ -17,7 +18,7 @@ defined( 'ABSPATH' ) || exit;
  */
 class Org_Chatbot_Log {
 
-	const DB_VERSION = '1';
+	const DB_VERSION = '2';
 	const CRON_HOOK  = 'org_chatbot_purge_log';
 
 	/**
@@ -74,12 +75,19 @@ class Org_Chatbot_Log {
 				times_spoken int(10) unsigned NOT NULL DEFAULT 0,
 				first_asked datetime NOT NULL,
 				last_asked datetime NOT NULL,
+				suggested_faq bigint(20) unsigned NOT NULL DEFAULT 0,
+				suggested_score float NOT NULL DEFAULT 0,
 				PRIMARY KEY  (id),
 				UNIQUE KEY question_hash (question_hash),
 				KEY last_asked (last_asked)
 			) {$charset};"
 		);
-		update_option( 'org_chatbot_db_version', self::DB_VERSION, false );
+		// Marked done only once both new columns exist, so a failed upgrade is retried on the next request.
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- checks the upgrade just made.
+		if ( ! array_diff( array( 'suggested_faq', 'suggested_score' ), $wpdb->get_col( $wpdb->prepare( 'DESCRIBE %i', $table ) ) ) ) {
+			update_option( 'org_chatbot_db_version', self::DB_VERSION, false );
+			Org_Chatbot_Knowledge_Base::mark_dirty(); // The FAQ feed is cached for an hour; an older version may have built it.
+		}
 	}
 
 	/**
@@ -98,9 +106,11 @@ class Org_Chatbot_Log {
 	 *
 	 * @param string $question Question text (redacted again here).
 	 * @param string $source   "text" or "voice".
+	 * @param int    $faq_id   FAQ entry the chatbot found closest, or 0.
+	 * @param float  $score    Its match score.
 	 * @return bool
 	 */
-	public static function record( $question, $source = 'text' ) {
+	public static function record( $question, $source = 'text', $faq_id = 0, $score = 0.0 ) {
 		global $wpdb;
 		$question = mb_substr( Org_Chatbot_Redactor::redact( sanitize_textarea_field( $question ) ), 0, 300 );
 		if ( '' === $question ) {
@@ -108,23 +118,41 @@ class Org_Chatbot_Log {
 		}
 		$now    = current_time( 'mysql', true );
 		$spoken = 'voice' === $source ? 1 : 0;
+		$faq_id = Org_Chatbot_Faq::is_faq( $faq_id ) ? (int) $faq_id : 0;
+		$score  = $faq_id ? round( min( 1.0, max( 0.0, (float) $score ) ), 4 ) : 0.0;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- custom table, write path.
 		$result = $wpdb->query(
 			$wpdb->prepare(
-				'INSERT INTO %i (question_hash, question, times_asked, times_spoken, first_asked, last_asked)
-				VALUES (%s, %s, 1, %d, %s, %s)
-				ON DUPLICATE KEY UPDATE times_asked = times_asked + 1, times_spoken = times_spoken + %d, last_asked = %s',
+				'INSERT INTO %i (question_hash, question, times_asked, times_spoken, first_asked, last_asked, suggested_faq, suggested_score)
+				VALUES (%s, %s, 1, %d, %s, %s, %d, %f)
+				ON DUPLICATE KEY UPDATE times_asked = times_asked + 1, times_spoken = times_spoken + %d, last_asked = %s, suggested_faq = %d, suggested_score = %f',
 				self::table(),
 				self::hash( $question ),
 				$question,
 				$spoken,
 				$now,
 				$now,
+				$faq_id,
+				$score,
 				$spoken,
-				$now
+				$now,
+				$faq_id,
+				$score
 			)
 		);
 		return false !== $result;
+	}
+
+	/**
+	 * The text of a logged question.
+	 *
+	 * @param string $hash Question hash.
+	 * @return string|null Null once it is no longer in the log.
+	 */
+	public static function get( $hash ) {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- custom table, admin action.
+		return $wpdb->get_var( $wpdb->prepare( 'SELECT question FROM %i WHERE question_hash = %s', self::table(), $hash ) );
 	}
 
 	/**
@@ -139,17 +167,19 @@ class Org_Chatbot_Log {
 	}
 
 	/**
-	 * Delete entries by id.
+	 * Delete entries by question hash.
 	 *
-	 * @param int[] $ids Row ids.
+	 * @param string[] $hashes Question hashes.
+	 * @return int How many were deleted.
 	 */
-	public static function delete( $ids ) {
+	public static function delete( $hashes ) {
 		global $wpdb;
-		$ids = array_filter( array_map( 'absint', (array) $ids ) );
-		foreach ( $ids as $id ) {
+		$deleted = 0;
+		foreach ( (array) $hashes as $hash ) {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- custom table, admin action.
-			$wpdb->delete( self::table(), array( 'id' => $id ), array( '%d' ) );
+			$deleted += (int) $wpdb->delete( self::table(), array( 'question_hash' => (string) $hash ), array( '%s' ) );
 		}
+		return $deleted;
 	}
 
 	/**
@@ -180,7 +210,7 @@ class Org_Chatbot_Log {
 		$rows  = $wpdb->get_results(
 			$wpdb->prepare(
 				// The ORDER BY column and direction are whitelisted above.
-				"SELECT id, question, times_asked, times_spoken, first_asked, last_asked FROM %i ORDER BY %i {$order} LIMIT %d OFFSET %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+				"SELECT question_hash, question, times_asked, times_spoken, first_asked, last_asked, suggested_faq, suggested_score FROM %i ORDER BY %i {$order} LIMIT %d OFFSET %d", // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 				self::table(),
 				$orderby,
 				$per_page,

@@ -17,6 +17,13 @@ if ( ! class_exists( 'WP_List_Table' ) ) {
 class Org_Chatbot_Log_Table extends WP_List_Table {
 
 	/**
+	 * Published FAQ entries for the "Add to FAQ" picker, loaded once per page.
+	 *
+	 * @var array<int, string>|null
+	 */
+	private $faq_choices = null;
+
+	/**
 	 * Set up the table.
 	 */
 	public function __construct() {
@@ -38,6 +45,7 @@ class Org_Chatbot_Log_Table extends WP_List_Table {
 		return array(
 			'cb'           => '<input type="checkbox" />',
 			'question'     => __( 'Question', 'org-chatbot' ),
+			'add_to_faq'   => __( 'Add to FAQ', 'org-chatbot' ),
 			'times_asked'  => __( 'Times asked', 'org-chatbot' ),
 			'times_spoken' => __( 'Of which spoken', 'org-chatbot' ),
 			'first_asked'  => __( 'First asked', 'org-chatbot' ),
@@ -108,7 +116,7 @@ class Org_Chatbot_Log_Table extends WP_List_Table {
 	 * @return string
 	 */
 	protected function column_cb( $item ) {
-		return sprintf( '<input type="checkbox" name="ids[]" value="%d" />', (int) $item['id'] );
+		return sprintf( '<input type="checkbox" name="questions[]" value="%s" />', esc_attr( $item['question_hash'] ) );
 	}
 
 	/**
@@ -131,12 +139,55 @@ class Org_Chatbot_Log_Table extends WP_List_Table {
 		$actions = array(
 			'create' => sprintf( '<a href="%s">%s</a>', esc_url( $new_faq ), esc_html__( 'Create FAQ entry', 'org-chatbot' ) ),
 			'delete' => sprintf(
-				'<button type="submit" class="button-link button-link-delete" name="org_chatbot_delete" value="%d">%s</button>',
-				(int) $item['id'],
+				'<button type="submit" class="button-link button-link-delete" name="org_chatbot_delete" value="%s">%s</button>',
+				esc_attr( $item['question_hash'] ),
 				esc_html__( 'Delete', 'org-chatbot' )
 			),
 		);
 		return esc_html( $item['question'] ) . $this->row_actions( $actions );
+	}
+
+	/**
+	 * "Add to FAQ": pick an entry (the chatbot's closest match is preselected) and add
+	 * the question to its "Other ways people ask this".
+	 *
+	 * @param array $item Row.
+	 * @return string
+	 */
+	protected function column_add_to_faq( $item ) {
+		if ( null === $this->faq_choices ) {
+			$this->faq_choices = Org_Chatbot_Faq::choices();
+		}
+		if ( ! $this->faq_choices ) {
+			return esc_html__( 'No published FAQ entries yet.', 'org-chatbot' );
+		}
+		$hash      = esc_attr( $item['question_hash'] );
+		$suggested = isset( $this->faq_choices[ (int) $item['suggested_faq'] ] ) ? (int) $item['suggested_faq'] : 0;
+		$options   = '<option value="0">' . esc_html__( 'Choose an FAQ entry', 'org-chatbot' ) . '</option>';
+		foreach ( $this->faq_choices as $faq_id => $title ) {
+			$options .= sprintf( '<option value="%1$d"%2$s>%3$s</option>', (int) $faq_id, selected( $suggested, $faq_id, false ), esc_html( $title ) );
+		}
+		$html  = sprintf(
+			'<label class="screen-reader-text" for="org-chatbot-faq-%1$s">%2$s</label><select id="org-chatbot-faq-%1$s" name="org_chatbot_faq[%1$s]" style="max-width:100%%">%3$s</select> ',
+			$hash,
+			esc_html__( 'FAQ entry to add this question to', 'org-chatbot' ),
+			$options
+		);
+		$html .= sprintf(
+			'<button type="submit" class="button" name="org_chatbot_approve" value="%1$s">%2$s</button>',
+			$hash,
+			esc_html__( 'Add', 'org-chatbot' )
+		);
+		if ( $suggested ) {
+			$html .= '<br /><span class="description">' . esc_html(
+				sprintf(
+					/* translators: %s: match score between 0 and 1, e.g. 0.45 */
+					__( 'Closest match the chatbot found (score %s).', 'org-chatbot' ),
+					number_format_i18n( (float) $item['suggested_score'], 2 )
+				)
+			) . '</span>';
+		}
+		return $html;
 	}
 
 	/**
